@@ -1,0 +1,729 @@
+% 2-D Shock Modelling — project report
+\documentclass[11pt]{article}
+
+\usepackage[a4paper,textwidth=14cm,textheight=22cm,centering]{geometry}
+\usepackage{mathptmx}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage[font=small,labelsep=period,labelfont=sc]{caption}
+\usepackage[round,authoryear]{natbib}
+\usepackage[hidelinks]{hyperref}
+\usepackage{microtype}
+
+\graphicspath{{figures/}}
+\numberwithin{equation}{section}
+\setlength{\parindent}{1.2em}
+\setlength{\parskip}{0pt}
+
+
+\newcommand{\U}{\boldsymbol{U}}
+\newcommand{\F}{\boldsymbol{F}}
+\newcommand{\G}{\boldsymbol{G}}
+\newcommand{\W}{\boldsymbol{W}}
+\newcommand{\Fh}{\hat{\boldsymbol{F}}}
+\newcommand{\n}{\boldsymbol{n}}
+\newcommand{\pd}[2]{\frac{\partial #1}{\partial #2}}
+\newcommand{\dd}{\mathrm{d}}
+
+\begin{document}
+
+\thispagestyle{empty}
+\begin{center}
+  {\LARGE\bfseries 2-D Shock Modelling}\\[3mm]
+  {\large Upwind flux schemes for the two-dimensional Euler equations:\\
+  accuracy, grid orientation and shock instability}\\[6mm]
+  {\large Pankaj Hooda}\\[2mm]
+  December 2026
+\end{center}
+
+\vspace{4mm}
+\section*{Summary}
+Four classical upwind discretisations of the compressible Euler equations are compared in two space
+dimensions: the Steger--Warming and Van Leer flux-vector splittings, kinetic flux-vector splitting (KFVS)
+and Roe's approximate Riemann solver. Each 1-D flux is extended to multiple dimensions through the
+rotational invariance of the Euler equations, $n_x\F + n_y\G = \mathsf{T}^{-1}\F(\mathsf{T}\U)$, so the
+2-D schemes differ only through their 1-D building blocks. Accuracy is measured against exact solutions,
+using Riemann problems rotated by $45^\circ$ to the grid, the Mach~2.9 oblique-shock reflection and a
+cylindrical explosion. Robustness is assessed with Quirk's Mach~6 channel shock and a perturbed steady
+Mach~20 shock. On accuracy the 1-D ranking survives: Roe and Van Leer give the smallest $L_1$ errors, KFVS
+follows, and Steger--Warming is the most diffusive. Second-order MUSCL reconstruction lowers the errors by
+a factor of $2.3$--$3.3$ and halves the spread between schemes. On robustness the ranking inverts. Roe is
+the only scheme that fails both shock-instability tests: transverse velocity grows by four orders of
+magnitude, and the shock front breaks up through odd--even decoupling. The mechanism is traced to the mass
+flux. At vanishing normal velocity, every flux-vector splitting retains a mass flux proportional to
+$\Delta\sqrt{\rho p}$, which damps entropy perturbations across faces running in the flow direction,
+whereas Roe's mass flux reduces to $-\Delta p/2\tilde a$ and leaves them undamped. The property that makes
+Roe's scheme exact for a stationary contact is therefore the one that destabilises grid-aligned shocks.
+
+\vspace{2mm}
+\tableofcontents
+\newpage
+
+
+% ===================================================================================
+\section{Introduction}
+
+Shock-capturing finite-volume schemes are the workhorse of compressible-flow simulation, from supersonic
+intakes and nozzles to blast loading and the bow shocks ahead of re-entry vehicles. Their heart is the
+numerical flux, which decides how information is upwinded across each cell face. Two families dominate.
+Flux-vector splittings (FVS) divide the physical flux into parts associated with positive and negative
+signal speeds. Examples are the eigenvalue splitting of \citet{StegerWarming1981}, the Mach-number
+splitting of \citet{VanLeer1982} and the kinetic splitting of \citet{MandalDeshpande1994}.
+Flux-difference splittings, of which the solver of \citet{Roe1981} is the archetype, instead solve a
+linearised Riemann problem at every face.
+
+In one dimension these schemes are easily ranked. An earlier 1-D study \citep{Hooda2025} compared all
+four on a stationary contact, a stationary Mach~2 shock and a modified Sod problem. Roe's scheme resolved
+shocks most sharply and was the only one to preserve a stationary contact exactly. The flux-vector
+splittings were progressively more diffusive, Steger--Warming most of all. It is natural to ask whether
+this ranking survives in more than one dimension, where waves are generally oblique to the grid and new
+phenomena appear.
+
+There is good reason to expect that it does not. Since the observations of \citet{PeeryImlay1988} and
+\citet{Quirk1994}, it has been known that some low-dissipation Riemann solvers suffer instabilities on
+strong shocks aligned with the mesh. These are the \emph{carbuncle} on blunt-body bow shocks and
+\emph{odd--even decoupling} in channel flows. The literature on their analysis and cure is substantial
+\citep{SandersEtAl1998,Liou2000,PandolfiDAmbrosio2001,DumbserEtAl2004,NishikawaKitamura2008}. This project
+takes the deliberately simple step of putting the four schemes of the 1-D study through the same 2-D
+problems, with identical discretisation in every other respect. The aim is to separate the influence of
+the flux from everything else and to explain the differences that emerge from the structure of the
+fluxes themselves.
+
+This document is organised as follows. Section~\ref{sec:equations} sets out the governing equations and the
+property of rotational invariance that carries 1-D fluxes into 2-D. Section~\ref{sec:method} describes the
+finite-volume method and the four fluxes. Section~\ref{sec:tests} lists the test problems and reference
+solutions, and \S\,\ref{sec:results} presents the results. Section~\ref{sec:discussion} analyses the
+accuracy--robustness trade-off at the level of the mass flux, and \S\,\ref{sec:conclusions} concludes.
+
+% ===================================================================================
+\section{Governing equations}\label{sec:equations}
+
+We consider the two-dimensional Euler equations for a calorically perfect gas,
+\begin{equation}
+  \pd{\U}{t} + \pd{\F(\U)}{x} + \pd{\G(\U)}{y} = 0, \label{eq:euler}
+\end{equation}
+\begin{equation}
+  \U = \begin{pmatrix} \rho \\ \rho u \\ \rho v \\ E \end{pmatrix},\qquad
+  \F = \begin{pmatrix} \rho u \\ \rho u^2 + p \\ \rho u v \\ (E + p)u \end{pmatrix},\qquad
+  \G = \begin{pmatrix} \rho v \\ \rho u v \\ \rho v^2 + p \\ (E + p)v \end{pmatrix},
+\end{equation}
+closed by $p = (\gamma-1)\left[E - \tfrac12\rho(u^2+v^2)\right]$ with $\gamma = 1.4$ and sound speed
+$a = (\gamma p/\rho)^{1/2}$. Weak solutions admit discontinuities propagating with speed $s$ along a unit
+normal $\n = (n_x,n_y)$, across which the Rankine--Hugoniot condition
+\begin{equation}
+  s\,[\![\U]\!] = [\![\F_n]\!], \qquad \F_n \equiv n_x\F + n_y\G, \label{eq:rh}
+\end{equation}
+holds, where $[\![\cdot]\!]$ denotes the jump.
+
+\subsection{Eigenstructure}
+The Jacobian of the normal flux, $\mathsf{A}_n = n_x\,\partial\F/\partial\U + n_y\,\partial\G/\partial\U$,
+has real eigenvalues and a complete set of eigenvectors, $\mathsf{A}_n = \mathsf{R}\bm{\Lambda}\mathsf{R}^{-1}$, with
+\begin{equation}
+  \bm{\Lambda} = \mathrm{diag}\left(u_n - a,\; u_n,\; u_n,\; u_n + a\right), \qquad u_n = un_x + vn_y.
+  \label{eq:eigs}
+\end{equation}
+The two acoustic waves are genuinely nonlinear. The two waves moving with $u_n$ are linearly degenerate:
+one carries entropy (density) jumps and the other carries jumps in the tangential velocity
+$u_t = -un_y + vn_x$ (shear). The fluxes are homogeneous of degree one, $\F(\lambda\U) = \lambda\F(\U)$,
+and so, by Euler's theorem, $\F = (\partial\F/\partial\U)\,\U$. This identity is the basis of
+Steger--Warming splitting.
+
+\subsection{Rotational invariance}
+Let $\mathsf{T}(\n)$ be the rotation that maps the momentum into the face-normal frame,
+\begin{equation}
+  \mathsf{T} = \begin{pmatrix} 1&0&0&0\\ 0&n_x&n_y&0\\ 0&-n_y&n_x&0\\ 0&0&0&1 \end{pmatrix},\qquad
+  \mathsf{T}\U = (\rho,\ \rho u_n,\ \rho u_t,\ E)^{\mathrm{T}}.
+\end{equation}
+The Euler equations are invariant under rotation, so that
+\begin{equation}
+  n_x\F(\U) + n_y\G(\U) = \mathsf{T}^{-1}\F(\mathsf{T}\U). \label{eq:rotinv}
+\end{equation}
+Consequently, any 1-D numerical flux $\Fh_{1D}(\U_L,\U_R)$ that treats the second velocity component as a
+passive scalar defines a 2-D flux through
+\begin{equation}
+  \Fh_n(\U_L,\U_R) = \mathsf{T}^{-1}\,\Fh_{1D}\!\left(\mathsf{T}\U_L,\ \mathsf{T}\U_R\right).
+  \label{eq:rotflux}
+\end{equation}
+All four schemes below are implemented once in the face-normal frame and used unchanged in 2-D. Differences
+between the 2-D results can therefore be attributed entirely to the 1-D fluxes.
+
+% ===================================================================================
+\section{Numerical method}\label{sec:method}
+
+\subsection{Finite-volume discretisation}
+The domain is covered by a uniform Cartesian mesh of cells $\Omega_{ij}$ of size
+$\Delta x\times\Delta y$, and $\U_{ij}$ denotes the cell average. The unsplit explicit update is
+\begin{equation}
+  \U_{ij}^{n+1} = \U_{ij}^{n}
+  - \frac{\Delta t}{\Delta x}\left(\Fh_{i+\frac12,j} - \Fh_{i-\frac12,j}\right)
+  - \frac{\Delta t}{\Delta y}\left(\hat{\G}_{i,j+\frac12} - \hat{\G}_{i,j-\frac12}\right),
+  \label{eq:fv}
+\end{equation}
+with the time step chosen as
+\begin{equation}
+  \Delta t = C\left[\max_{ij}\left(\frac{|u|+a}{\Delta x} + \frac{|v|+a}{\Delta y}\right)\right]^{-1},
+  \label{eq:cfl}
+\end{equation}
+with $C = 0.5$ for unsteady problems and $C = 0.8$ for the steady oblique-shock problem. The scheme is
+conservative and the fluxes are consistent, $\Fh(\U,\U) = \F_n(\U)$, so convergent solutions are weak
+solutions of \eqref{eq:euler} \citep{LaxWendroff1960}.
+
+\subsection{Steger--Warming splitting}
+The eigenvalues are split into non-negative and non-positive parts,
+$\lambda_k^{\pm} = \tfrac12(\lambda_k \pm |\lambda_k|)$, and, using $\F = \mathsf{A}\U$,
+\begin{equation}
+  \F^{\pm} = \mathsf{R}\bm{\Lambda}^{\pm}\mathsf{R}^{-1}\U, \qquad
+  \Fh_{i+\frac12} = \F^{+}(\U_i) + \F^{-}(\U_{i+1}). \label{eq:sw}
+\end{equation}
+In the face frame (writing $u\equiv u_n$, $v\equiv u_t$ and $q^2 = u^2+v^2$), the split flux has the closed
+form \citep{StegerWarming1981}
+\begin{equation}
+  \F^{\pm} = \frac{\rho}{2\gamma}
+  \begin{pmatrix}
+    2(\gamma-1)\lambda_2^{\pm} + \lambda_1^{\pm} + \lambda_4^{\pm}\\
+    2(\gamma-1)\lambda_2^{\pm}u + \lambda_1^{\pm}(u-a) + \lambda_4^{\pm}(u+a)\\
+    \left[2(\gamma-1)\lambda_2^{\pm} + \lambda_1^{\pm} + \lambda_4^{\pm}\right]v\\
+    e^{\pm}
+  \end{pmatrix},
+\end{equation}
+\begin{equation}
+  e^{\pm} = (\gamma-1)\lambda_2^{\pm}q^2
+  + \tfrac12\lambda_1^{\pm}\left[(u-a)^2+v^2\right]
+  + \tfrac12\lambda_4^{\pm}\left[(u+a)^2+v^2\right]
+  + \frac{(3-\gamma)(\lambda_1^{\pm}+\lambda_4^{\pm})\,a^2}{2(\gamma-1)}.
+\end{equation}
+Because $\lambda_k^{\pm}$ has a kink where $\lambda_k = 0$, $\F^{\pm}$ is only Lipschitz continuous at sonic
+points. This is the source of the familiar glitch in transonic rarefactions.
+
+\subsection{Van Leer splitting}
+\citet{VanLeer1982} constructs $\F^{\pm}$ as polynomials in the normal Mach number $M_n = u_n/a$. They
+are chosen so that $\F^{\pm}$ are continuously differentiable, $\F^- = 0$ for $M_n\ge1$, and
+$\partial\F^{\pm}/\partial\U$ has one vanishing eigenvalue for $|M_n|<1$. For $|M_n|<1$,
+\begin{equation}
+  f^{\pm}_{\rho} = \pm\frac{\rho a}{4}\left(M_n\pm1\right)^2,\qquad
+  \F^{\pm} = f^{\pm}_{\rho}
+  \begin{pmatrix}
+    1\\[1pt]
+    \left[(\gamma-1)u_n \pm 2a\right]/\gamma\\[1pt]
+    u_t\\[1pt]
+    \dfrac{\left[(\gamma-1)u_n\pm2a\right]^2}{2(\gamma^2-1)} + \dfrac{u_t^2}{2}
+  \end{pmatrix},
+  \label{eq:vl}
+\end{equation}
+while for $|M_n|\ge1$ the entire flux is assigned to the upwind side.
+
+\subsection{Kinetic flux-vector splitting}
+KFVS \citep{MandalDeshpande1994} obtains the Euler fluxes as moments of a Maxwellian velocity distribution
+$f$ with $\beta = \rho/(2p)$,
+\begin{equation}
+  \U = \int \bm{\Psi} f\,\dd\bm{\Xi}, \qquad \F_n = \int \xi_n\bm{\Psi} f\,\dd\bm{\Xi},\qquad
+  \bm{\Psi} = \left[1,\ \xi_n,\ \xi_t,\ I + \tfrac12(\xi_n^2+\xi_t^2)\right]^{\mathrm{T}},
+\end{equation}
+where $I$ is the internal-energy variable. Upwinding is achieved by splitting the molecular velocity rather
+than the flux, $\F^{\pm} = \int_{\xi_n\gtrless0}\xi_n\bm{\Psi}f\,\dd\bm{\Xi}$. The half-range integrals
+give, with $s = u_n\sqrt{\beta}$,
+\begin{equation}
+  \F^{\pm} = A^{\pm}\F_n \pm B\begin{pmatrix}\rho\\ \rho u_n\\ \rho u_t\\ \tfrac12 p + E\end{pmatrix},\qquad
+  A^{\pm} = \frac{1\pm\operatorname{erf}(s)}{2},\qquad B = \frac{\mathrm{e}^{-s^2}}{2\sqrt{\pi\beta}}.
+  \label{eq:kfvs}
+\end{equation}
+The split fluxes are infinitely differentiable, and the dissipation scales with $B = O(a)$ even where
+$u_n = 0$.
+
+\subsection{Roe's approximate Riemann solver}
+At each face, \citet{Roe1981} replaces $\mathsf{A}_n(\U)$ by a matrix
+$\tilde{\mathsf{A}}(\U_L,\U_R)$ satisfying (i)~$\F_R - \F_L = \tilde{\mathsf{A}}(\U_R - \U_L)$, (ii)~$\tilde{\mathsf{A}}$ has real
+eigenvalues and a complete set of eigenvectors, and (iii)~$\tilde{\mathsf{A}}(\U,\U) = \mathsf{A}_n(\U)$.
+These are satisfied by $\sqrt{\rho}$-weighted averages,
+\begin{equation}
+  \tilde\phi = \frac{\sqrt{\rho_L}\,\phi_L + \sqrt{\rho_R}\,\phi_R}{\sqrt{\rho_L}+\sqrt{\rho_R}}
+  \quad(\phi = u_n, u_t, H),\qquad \tilde\rho = \sqrt{\rho_L\rho_R},
+\end{equation}
+with $\tilde a^2 = (\gamma-1)\left(\tilde H - \tfrac12\tilde q^2\right)$ and $H = (E+p)/\rho$. The flux is
+\begin{equation}
+  \Fh = \tfrac12(\F_L + \F_R) - \tfrac12\sum_{k=1}^{4}|\tilde\lambda_k|\,\alpha_k\,\tilde{\boldsymbol{r}}_k,
+  \label{eq:roe}
+\end{equation}
+\begin{equation}
+  \alpha_{1,4} = \frac{\Delta p \mp \tilde\rho\tilde a\,\Delta u_n}{2\tilde a^2},\qquad
+  \alpha_2 = \Delta\rho - \frac{\Delta p}{\tilde a^2},\qquad
+  \alpha_3 = \tilde\rho\,\Delta u_t, \label{eq:alphas}
+\end{equation}
+with the shear eigenvector $\tilde{\boldsymbol{r}}_3 = (0,0,1,\tilde u_t)^{\mathrm{T}}$ and
+$\tilde\lambda_{2,3} = \tilde u_n$. Expansion shocks at sonic points are suppressed by the
+\citet{HartenHyman1983} entropy fix on the acoustic waves: if $|\tilde\lambda_k| < \delta_k$, then
+$|\tilde\lambda_k|$ is replaced by $(\tilde\lambda_k^2+\delta_k^2)/(2\delta_k)$, where
+$\delta_k = \max(0,\ \tilde\lambda_k - \lambda_k^L,\ \lambda_k^R - \tilde\lambda_k)$ and $k = 1,4$.
+
+\subsection{Second-order extension}
+For second-order runs, primitive variables $\W = (\rho,u,v,p)$ are reconstructed at faces by MUSCL
+\citep{VanLeer1979} with the minmod limiter,
+\begin{equation}
+  \W^{L}_{i+\frac12} = \W_i + \tfrac12\,\phi(\W_i - \W_{i-1},\ \W_{i+1} - \W_i),\qquad
+  \phi(a,b) = \tfrac12\left[\operatorname{sgn}a + \operatorname{sgn}b\right]\min(|a|,|b|),
+\end{equation}
+and symmetrically for $\W^R$. Time integration uses the strong-stability-preserving second-order
+Runge--Kutta method \citep{GottliebShu1998},
+\begin{equation}
+  \U^{*} = \U^{n} + \Delta t\,\mathcal{L}(\U^{n}),\qquad
+  \U^{n+1} = \tfrac12\U^{n} + \tfrac12\left[\U^{*} + \Delta t\,\mathcal{L}(\U^{*})\right],
+\end{equation}
+where $\mathcal{L}$ is the spatial operator in \eqref{eq:fv}. A reconstructed state with non-positive
+density or pressure is replaced by the first-order state.
+
+\subsection{Boundary conditions}
+Transmissive, reflective, Dirichlet and periodic conditions are imposed through two layers of ghost cells.
+To compare 1-D problems rotated by $45^\circ$ directly with their exact solutions, we also use a
+\emph{diagonal} condition. If the solution depends only on $\xi = (x+y)/\sqrt2$, every cell on the
+diagonal $i+j = \text{const}$ carries the same state. Ghost cells are therefore filled as
+$\U_{i,j} = \U_{i',j'}$ with $i'+j' = i+j$ and $(i',j')$ in the interior. This condition is exact for
+planar waves at $45^\circ$ and removes all boundary contamination from the rotated tests.
+
+\subsection{Verification of the flux implementation}
+Each flux was checked against three exact properties: consistency $\Fh(\U,\U) = \F_n(\U)$ for
+$2\times10^4$ random states; rotational invariance, comparing the $x$-flux of $(u,v)$ with the $y$-flux of
+$(v,u)$; and, for Roe's scheme, exact reproduction of a stationary Rankine--Hugoniot shock, which follows
+from property~(i). The maximum relative errors are listed in table~\ref{tab:verification}; all are at
+round-off level.
+
+\begin{table}
+  \centering
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{lcccc}
+    \toprule
+    Property & SW & VL & KFVS & Roe \\
+    \midrule
+    $\Fh(\U,\U) = \F_n(\U)$ & $6.1\times10^{-15}$ & $2.8\times10^{-15}$ & $1.3\times10^{-15}$ & 0 \\
+    Rotational invariance \eqref{eq:rotflux} & 0 & 0 & 0 & 0 \\
+    Stationary shock, $\Fh = \F_L = \F_R$ & -- & -- & -- & $1.1\times10^{-16}$ \\
+    \bottomrule
+  \end{tabular}
+  \caption{Verification of the flux implementation (maximum relative error).}
+  \label{tab:verification}
+\end{table}
+
+% ===================================================================================
+\section{Test problems and reference solutions}\label{sec:tests}
+
+The test problems are summarised in table~\ref{tab:tests}. The first three extend the 1-D study
+\citep{Hooda2025}. Each is run with the discontinuity normal to $x$ (\emph{aligned}) and rotated by
+$45^\circ$ (\emph{diagonal}) on a $100\times100$ mesh. Rotated results are plotted against the normal
+coordinate $x_\xi = 0.5 + (x+y-1)/\sqrt2$ so that they overlay the 1-D solutions directly. The remaining
+problems are genuinely two-dimensional.
+
+\begin{table}
+  \centering
+  \small
+  \begin{tabular}{@{}p{3.1cm}p{6.0cm}p{3.3cm}@{}}
+    \toprule
+    Problem & Data & Reference \\
+    \midrule
+    Stationary contact & $(\rho_L,\rho_R) = (1.4,1)$, $u=v=0$, $p=1$; $t=1$ & exact \\
+    Stationary shock & $M=2$, $(\rho,u_n,p)_L = (1,1,0.179)$; $t=2$ & Rankine--Hugoniot \\
+    Modified Sod & $(1,0.75,1)\,|\,(0.125,0,0.1)$; $t=0.2$ & exact Riemann solver \\
+    Oblique-shock reflection & $M_\infty = 2.9$, $\beta = 29^\circ$; $240\times60$ mesh; steady & $\theta$--$\beta$--$M$ relations \\
+    Cylindrical explosion & $(\rho,p) = (1,1)$ for $r<0.4$, else $(0.125,0.1)$; $400^2$ mesh; $t = 0.25$ & 1-D radial, 4000 cells \\
+    2-D Riemann problem & Lax--Liu configuration 3; $400^2$ mesh; $t=0.3$ & qualitative \\
+    Quirk's test & $M_s = 6$ shock in a channel; $800\times20$ mesh; $t=4$ & planarity \\
+    Perturbed steady shock & $M=20$, intermediate cell $\varepsilon = 0.4$, noise $10^{-6}$; $25^2$ mesh & planarity \\
+    \bottomrule
+  \end{tabular}
+  \caption{Test problems. Primitive states are listed as $(\rho, u_n, p)$.}
+  \label{tab:tests}
+\end{table}
+
+\paragraph{Exact Riemann solution.} The star-region pressure $p^*$ is the root of
+\citep{Toro2009}
+\begin{equation}
+  f_L(p^*) + f_R(p^*) + u_R - u_L = 0,\qquad
+  f_K(p) = \begin{cases}
+    (p - p_K)\left(\dfrac{A_K}{p + B_K}\right)^{1/2}, & p > p_K,\\[10pt]
+    \dfrac{2a_K}{\gamma-1}\left[\left(\dfrac{p}{p_K}\right)^{(\gamma-1)/2\gamma} - 1\right], & p\le p_K,
+  \end{cases} \label{eq:riemann}
+\end{equation}
+with $A_K = 2/[(\gamma+1)\rho_K]$ and $B_K = (\gamma-1)p_K/(\gamma+1)$. It is solved by Newton iteration
+to a relative tolerance of $10^{-12}$.
+
+\paragraph{Oblique-shock reflection.} The problem of \citet{YeeEtAl1985} has a free stream at
+$M_\infty = 2.9$ and an incident shock at $\beta = 29^\circ$ that reflects from the wall $y=0$ at $x=2$.
+States behind the incident and reflected shocks follow from the normal-shock relations applied to the
+normal Mach number $M\sin\beta$, together with the deflection relation
+\begin{equation}
+  \tan\theta = 2\cot\beta\,\frac{M^2\sin^2\beta - 1}{M^2(\gamma+\cos2\beta) + 2}.
+\end{equation}
+The reflected shock is the weak solution that turns the flow back parallel to the wall. The resulting
+states are given in table~\ref{tab:oblique}, and the reflected shock makes an angle of $23.28^\circ$ with
+the wall.
+
+\begin{table}
+  \centering
+  \small
+  \begin{tabular}{lcccc}
+    \toprule
+    Region & $\rho$ & $u$ & $v$ & $p$ \\
+    \midrule
+    1: free stream & 1.000 & 2.900 & 0.000 & 0.714 \\
+    2: behind incident shock & 1.700 & 2.619 & $-0.506$ & 1.528 \\
+    3: behind reflected shock & 2.687 & 2.401 & 0.000 & 2.934 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Exact states of the oblique-shock reflection problem.}
+  \label{tab:oblique}
+\end{table}
+
+\paragraph{Cylindrical explosion.} With cylindrical symmetry, \eqref{eq:euler} reduces to
+\begin{equation}
+  \pd{\U}{t} + \pd{\F}{r} = -\frac{1}{r}\begin{pmatrix}\rho u\\ \rho u^2\\ (E+p)u\end{pmatrix},
+\end{equation}
+which is solved on 4000 radial cells with a second-order MUSCL--Hancock/HLLC scheme to provide the
+reference solution.
+
+% ===================================================================================
+\section{Results}\label{sec:results}
+
+\subsection{Stationary contact}
+Figure~\ref{fig:contact} shows the stationary contact after $t = 1$. Roe's scheme preserves the initial
+data to machine precision, with the contact still one cell wide, both aligned with the grid and at
+$45^\circ$. This follows from \eqref{eq:alphas}: across a contact $\Delta p = \Delta u_n = 0$, so
+$\alpha_1 = \alpha_4 = 0$, and the only non-zero wave strength $\alpha_2 = \Delta\rho$ is multiplied by
+$|\tilde\lambda_2| = |\tilde u_n| = 0$. All three flux-vector splittings diffuse the contact, to
+23--29\,$\Delta x$ (5--95\,\% width) at $t=1$, and in doing so generate spurious acoustic waves with
+$|u_n| = 2.0$--$3.0\times10^{-3}$ and $|p-1| \le 3\times10^{-4}$. The width measured in physical distance
+is almost the same in the aligned and rotated cases, Van Leer is the least diffusive of the three, and
+Steger--Warming is the most.
+
+\begin{figure}
+  \centering
+  \includegraphics[width=\textwidth]{contact_density}\\[1mm]
+  \includegraphics[width=\textwidth]{contact_vel_pres}
+  \caption{Stationary contact at $t=1$. Top: density, aligned with the grid and rotated by $45^\circ$.
+  Bottom: spurious normal velocity and pressure in the rotated case. Exact solution in black.}
+  \label{fig:contact}
+\end{figure}
+
+\subsection{Stationary normal shock}
+All four schemes hold the Mach~2 shock stationary and recover the Rankine--Hugoniot states on either side
+(figure~\ref{fig:shock}). The 5--95\,\% shock thickness is at most $3\Delta x$ when aligned and at most
+$3.5\Delta x$ at $45^\circ$, and Roe and Van Leer give the sharpest profiles.
+
+\begin{figure}
+  \centering
+  \includegraphics[width=\textwidth]{shock_density}
+  \caption{Stationary Mach~2 shock at $t=2$: density, aligned with the grid and rotated by $45^\circ$.}
+  \label{fig:shock}
+\end{figure}
+
+\subsection{Modified Sod problem and grid orientation}
+Figure~\ref{fig:sod} compares the modified Sod problem with the exact solution. The rarefaction, contact
+and shock are recovered by every scheme at both orientations, and the $L_1$ errors in density
+(table~\ref{tab:errors}) rank the schemes as in 1-D. One difference with orientation is instructive. When
+aligned, Steger--Warming shows a small glitch at the sonic point of the transonic rarefaction, where
+$\lambda_1 = u - a$ changes sign and $\F^{\pm}$ is not differentiable. In the rotated case each face sees
+only $u_n/\sqrt2$, so $\lambda_1$ changes sign at a different point in the fan on the $x$- and
+$y$-faces. The kink is spread over two locations and the glitch disappears. The cost is additional
+cross-diffusion: the $L_1$ error at $45^\circ$ is slightly larger for SW, VL and Roe.
+
+\begin{figure}
+  \centering
+  \includegraphics[width=\textwidth]{sod_density}\\[1mm]
+  \includegraphics[width=\textwidth]{sod_vel_pres}
+  \caption{Modified Sod problem at $t = 0.2$. Top: density, aligned with the grid and rotated by
+  $45^\circ$. Bottom: normal velocity and pressure in the rotated case.}
+  \label{fig:sod}
+\end{figure}
+
+\subsection{Effect of spatial order}
+With MUSCL reconstruction and SSP-RK2 (figure~\ref{fig:order}), the density error of the rotated Sod
+problem falls by a factor of $2.3$--$2.6$. The spread between the best and worst schemes narrows from
+31\,\% to 18\,\%. Most of the first-order differences between the fluxes are thus differences in
+numerical dissipation, which limited reconstruction suppresses away from extrema. The contact, which
+relies on dissipation in the linearly degenerate field, still distinguishes Roe from the FVS schemes
+(inset of figure~\ref{fig:order}).
+
+\begin{figure}
+  \centering
+  \includegraphics[width=\textwidth]{sod_order}
+  \caption{Rotated Sod problem: density at first and second order. The inset magnifies the contact.}
+  \label{fig:order}
+\end{figure}
+
+\subsection{Oblique-shock reflection}
+The steady reflection is shown in figure~\ref{fig:oblique}. Both the incident and reflected shocks lie on
+their exact positions. The pressure along $y = 0.5$ steps through the three exact states of
+table~\ref{tab:oblique}, with errors confined to the shock transitions; the $L_1$ pressure error over the
+whole field ranks Roe (0.048) $<$ VL (0.051) $<$ KFVS (0.053) $<$ SW (0.058). With local Courant number
+$0.8$, all four schemes reduce the density residual by $10^7$ in 1460--1478 iterations. The choice of flux
+therefore has almost no influence on convergence to the steady state in this problem.
+
+\begin{figure}
+  \centering
+  \includegraphics[width=0.92\textwidth]{oblique_fields}\\[1mm]
+  \includegraphics[width=\textwidth]{oblique_lines}
+  \caption{Oblique-shock reflection, $M_\infty = 2.9$, $\beta = 29^\circ$. Top: pressure contours for
+  Steger--Warming and Roe; white dashes mark the exact shocks. Bottom: pressure along $y = 0.5$ and the
+  residual history.}
+  \label{fig:oblique}
+\end{figure}
+
+\subsection{Cylindrical explosion}
+The cylindrical explosion (figure~\ref{fig:explosion}) contains a diverging shock and contact and an
+inward-moving rarefaction, none of which has a 1-D planar counterpart. Plotting the density in every one
+of the $1.6\times10^5$ cells against radius gives a tight band around the radial reference for all
+schemes, so the Cartesian discretisation preserves the cylindrical symmetry well. At first order the
+inward rarefaction and the contact are the most smeared features, and Steger--Warming again shows the
+largest error. At second order every scheme lies within 15\,\% of Roe's $L_1$ error, compared with 34\,\%
+at first order (table~\ref{tab:errors}).
+
+\begin{figure}
+  \centering
+  \includegraphics[width=\textwidth]{explosion_fields}\\[1mm]
+  \includegraphics[width=\textwidth]{explosion_cuts}
+  \caption{Cylindrical explosion at $t=0.25$. Top: second-order density fields and $\rho(r)$ for every
+  cell. Bottom: density along $y=0$ at first and second order against the 1-D radial reference.}
+  \label{fig:explosion}
+\end{figure}
+
+\begin{table}
+  \centering
+  \small
+  \begin{tabular}{lcccccc}
+    \toprule
+    & \multicolumn{3}{c}{Sod, $\|e_\rho\|_1$} & Oblique, $\|e_p\|_1$ & \multicolumn{2}{c}{Explosion, $\|e_\rho\|_1$} \\
+    \cmidrule(lr){2-4}\cmidrule(lr){5-5}\cmidrule(lr){6-7}
+    Scheme & aligned & $45^\circ$ & $45^\circ$, 2nd & 1st & 1st & 2nd \\
+    \midrule
+    Steger--Warming & 0.0221 & 0.0225 & 0.0087 & 0.0581 & 0.0125 & 0.0038 \\
+    Van Leer        & 0.0166 & 0.0172 & 0.0074 & 0.0509 & 0.0098 & 0.0034 \\
+    KFVS            & 0.0213 & 0.0208 & 0.0083 & 0.0532 & 0.0112 & 0.0036 \\
+    Roe             & 0.0163 & 0.0174 & 0.0076 & 0.0482 & 0.0093 & 0.0033 \\
+    \bottomrule
+  \end{tabular}
+  \caption{$L_1$ errors against the reference solutions,
+  $\|e\|_1 = N^{-1}\sum_k |q_k - q^{\mathrm{ref}}(\boldsymbol{x}_k)|$.}
+  \label{tab:errors}
+\end{table}
+
+\subsection{Two-dimensional Riemann problem}
+Configuration~3 of \citet{LaxLiu1998} produces four interacting shocks, which meet in a compact
+interaction region on the diagonal (figure~\ref{fig:riemann}). The three FVS schemes produce smooth, symmetric solutions whose
+differences are in resolution only. Roe's solution contains spurious streaks along the lines $x = 0.5$
+and $y = 0.5$, where the initial discontinuities coincide with grid lines. This is the first indication of
+the instability examined next.
+
+\begin{figure}
+  \centering
+  \includegraphics[width=\textwidth]{riemann3}
+  \caption{Lax--Liu configuration 3, density at $t = 0.3$ on a $400\times400$ mesh. Top row: first order.
+  Bottom row: second order.}
+  \label{fig:riemann}
+\end{figure}
+
+\subsection{Shock instability}
+In Quirk's test a Mach~6 shock runs down a channel aligned with the grid, with a $10^{-3}$ density
+perturbation on the centre row. At $t = 4$ (figure~\ref{fig:quirk}), the three flux-vector splittings
+keep the shock exactly planar: the front position is identical in all 20 rows and
+$\max|v| \le 3.2\times10^{-5}$. With Roe's scheme the front has broken up. Its position varies by
+$4.8$ units (96 cells) across the channel, and $\max|v| = 1.8$, about 40\,\% of the post-shock velocity
+$u_2 = 4.86$.
+
+\begin{figure}
+  \centering
+  \includegraphics[width=\textwidth]{quirk}
+  \caption{Quirk's test: density contours of a Mach~6 shock in a channel, $800\times20$ mesh, $t=4$.}
+  \label{fig:quirk}
+\end{figure}
+
+The perturbed steady shock isolates the same behaviour without a moving front. A Mach~20 normal shock is
+initialised with one intermediate cell, perturbed by random noise of amplitude $10^{-6}$, and iterated for
+$2\times10^4$ steps. Writing the linearised discrete evolution as $\delta\U^{n} = \mathsf{G}^n\delta\U^0$,
+the transverse velocity behaves as $\max|v|\sim \mathrm{e}^{\sigma n}$ (figure~\ref{fig:carbuncle}). For
+the three FVS schemes $\sigma<0$, and the perturbation decays to $10^{-15}$. For Roe's scheme
+$\sigma\approx3\times10^{-3}$ per step: the perturbation grows by a factor of $1.2\times10^4$ to
+$1.2\times10^{-2}$ before saturating, and leaves a persistent odd--even pattern in the density behind the
+shock. The Harten--Hyman entropy fix acts only on the acoustic waves and does not prevent this.
+
+\begin{figure}
+  \centering
+  \includegraphics[width=\textwidth]{carbuncle}
+  \caption{Perturbed steady Mach~20 shock. Left: growth or decay of $\max|v|$. Right: density two cells
+  behind the shock across the 25 rows, showing odd--even decoupling with Roe's scheme.}
+  \label{fig:carbuncle}
+\end{figure}
+
+% ===================================================================================
+\section{Discussion: accuracy versus robustness}\label{sec:discussion}
+
+The results show a clean separation. Roe's scheme is the most accurate or equal-most accurate in every
+accuracy test, yet it is the only scheme to fail the robustness tests. The connection between the two can
+be made precise by examining the mass flux across a face at which the normal velocity vanishes. This is
+the situation on the $y$-faces running through a planar shock normal to $x$, where $u_n = v \approx 0$
+while density and pressure vary strongly along the face normal of the shock.
+
+Setting $u_n = 0$ on both sides of a face, the mass fluxes of the four schemes reduce to
+\begin{align}
+  \text{Steger--Warming:}&\quad f_\rho = \frac{\rho_L a_L - \rho_R a_R}{2\gamma}
+    = \frac{\sqrt{\gamma}}{2\gamma}\,\left(\sqrt{\rho_L p_L} - \sqrt{\rho_R p_R}\right), \label{eq:fsw}\\
+  \text{Van Leer:}&\quad f_\rho = \frac{\rho_L a_L - \rho_R a_R}{4}
+    = \frac{\sqrt{\gamma}}{4}\left(\sqrt{\rho_L p_L} - \sqrt{\rho_R p_R}\right), \\
+  \text{KFVS:}&\quad f_\rho = B_L\rho_L - B_R\rho_R
+    = \frac{1}{\sqrt{2\pi}}\left(\sqrt{\rho_L p_L} - \sqrt{\rho_R p_R}\right), \\
+  \text{Roe:}&\quad f_\rho = -\tfrac12\left(|\tilde\lambda_1|\alpha_1 + |\tilde\lambda_4|\alpha_4\right)
+    = -\frac{\Delta p}{2\tilde a}. \label{eq:froe}
+\end{align}
+All three flux-vector splittings yield a mass flux proportional to $-\Delta\sqrt{\rho p}$, differing only in
+the constant. A density perturbation at constant pressure, which is exactly an entropy perturbation, is
+therefore diffused across the face at a rate proportional to the sound speed. In Roe's flux the entropy
+wave strength $\alpha_2$ is multiplied by $|\tilde\lambda_2| = |\tilde u_n| = 0$. The mass flux
+\eqref{eq:froe} responds only to pressure differences, so an entropy perturbation along the shock receives
+no damping at all. The same is true of the shear wave, $\alpha_3$. This is consistent with the conjecture of
+\citet{Liou2000}, which links shock instability to the form of the numerical mass flux, and with the matrix
+stability analysis of \citet{DumbserEtAl2004}.
+
+The argument also explains the contact results. In \S\,\ref{sec:results} the stationary contact is a
+density jump at constant pressure with $u_n = 0$, precisely the situation of
+\eqref{eq:fsw}--\eqref{eq:froe}. The FVS schemes diffuse it at a rate $O(a)$; Roe's scheme leaves it
+untouched. Exact resolution of contacts and vulnerability to the carbuncle are two consequences of the same
+property, the vanishing of Roe's dissipation in the linearly degenerate fields when $\tilde u_n = 0$. Any
+cure must therefore trade some contact resolution for stability, which is what the H-correction of
+\citet{SandersEtAl1998} and \citet{PandolfiDAmbrosio2001} and the rotated-hybrid solvers of
+\citet{NishikawaKitamura2008} do: they add dissipation to the linearly degenerate fields near strong
+shocks, either through a shock sensor or by rotating the upwind direction towards the shock normal.
+
+Two practical observations follow. First, at second order the accuracy differences between fluxes
+shrink to 15--18\,\%, whereas the stability difference does not shrink at all. For strong shocks the choice
+of flux is primarily a robustness decision. Second, Van Leer splitting sits closest to the best compromise
+in these tests: its errors are within a few per cent of Roe's throughout, and it is stable on every shock
+test. It does, however, retain the FVS defect of smearing contact and shear layers.
+
+% ===================================================================================
+\section{Conclusions}\label{sec:conclusions}
+
+Four upwind fluxes for the Euler equations, namely Steger--Warming, Van Leer, KFVS and Roe, have been
+extended to two dimensions through rotational invariance and compared with otherwise identical
+discretisations. The main conclusions are as follows.
+
+\begin{enumerate}
+  \item The 1-D accuracy ranking carries over to 2-D: Roe $\approx$ Van Leer $<$ KFVS $<$ Steger--Warming
+  in $L_1$ error. It holds for planar waves at any orientation, steady oblique shocks and curved waves.
+  \item Grid orientation affects the schemes mainly through cross-diffusion. Rotation by $45^\circ$ also
+  removes the sonic-point glitch of Steger--Warming, because each face then sees $u_n/\sqrt2$.
+  \item Second-order MUSCL reconstruction reduces errors by a factor of $2.3$--$3.3$ and narrows the spread
+  between fluxes from about one-third to about one-sixth.
+  \item Roe's scheme is the only one of the four that is unstable on strong grid-aligned shocks. On a
+  perturbed Mach~20 shock the transverse velocity grows by a factor of $10^4$, and in Quirk's test the
+  shock front breaks up.
+  \item The mass flux at $u_n = 0$ explains both the contact resolution and the instability. Flux-vector
+  splittings retain a term proportional to $\Delta\sqrt{\rho p}$ that damps entropy perturbations; Roe's
+  flux retains only $-\Delta p/2\tilde a$.
+\end{enumerate}
+
+Natural extensions are multidimensional dissipation for Roe's scheme, contact-preserving yet robust fluxes
+such as HLLC and AUSM$^{+}$-up, body-fitted meshes for blunt-body carbuncle studies, and implicit time
+integration for steady problems.
+
+% ===================================================================================
+\begin{thebibliography}{99}
+\small
+\setlength{\itemsep}{1pt}
+
+\bibitem[Dumbser \emph{et~al.}(2004)Dumbser, Moschetta \& Gressier]{DumbserEtAl2004}
+\textsc{Dumbser, M., Moschetta, J.-M. \& Gressier, J.} 2004
+A matrix stability analysis of the carbuncle phenomenon.
+\emph{J.\ Comput.\ Phys.} \textbf{197}, 647--670.
+
+\bibitem[Gottlieb \& Shu(1998)]{GottliebShu1998}
+\textsc{Gottlieb, S. \& Shu, C.-W.} 1998
+Total variation diminishing Runge--Kutta schemes.
+\emph{Math.\ Comput.} \textbf{67}, 73--85.
+
+\bibitem[Harten \& Hyman(1983)]{HartenHyman1983}
+\textsc{Harten, A. \& Hyman, J.M.} 1983
+Self adjusting grid methods for one-dimensional hyperbolic conservation laws.
+\emph{J.\ Comput.\ Phys.} \textbf{50}, 235--269.
+
+\bibitem[Hooda \emph{et~al.}(2025)Hooda, Aggarwal \& Chhatwani]{Hooda2025}
+\textsc{Hooda, P., Aggarwal, T. \& Chhatwani, P.} 2025
+Shock modelling by different numerical methods of the 1-D Euler equations.
+\emph{Course report}, Indian Institute of Science, Bengaluru.
+
+\bibitem[Lax \& Liu(1998)]{LaxLiu1998}
+\textsc{Lax, P.D. \& Liu, X.-D.} 1998
+Solution of two-dimensional Riemann problems of gas dynamics by positive schemes.
+\emph{SIAM J.\ Sci.\ Comput.} \textbf{19}, 319--340.
+
+\bibitem[Lax \& Wendroff(1960)]{LaxWendroff1960}
+\textsc{Lax, P.D. \& Wendroff, B.} 1960
+Systems of conservation laws.
+\emph{Commun.\ Pure Appl.\ Maths} \textbf{13}, 217--237.
+
+\bibitem[Liou(2000)]{Liou2000}
+\textsc{Liou, M.-S.} 2000
+Mass flux schemes and connection to shock instability.
+\emph{J.\ Comput.\ Phys.} \textbf{160}, 623--648.
+
+\bibitem[Mandal \& Deshpande(1994)]{MandalDeshpande1994}
+\textsc{Mandal, J.C. \& Deshpande, S.M.} 1994
+Kinetic flux vector splitting for Euler equations.
+\emph{Comput.\ Fluids} \textbf{23}, 447--478.
+
+\bibitem[Nishikawa \& Kitamura(2008)]{NishikawaKitamura2008}
+\textsc{Nishikawa, H. \& Kitamura, K.} 2008
+Very simple, carbuncle-free, boundary-layer-resolving, rotated-hybrid Riemann solvers.
+\emph{J.\ Comput.\ Phys.} \textbf{227}, 2560--2581.
+
+\bibitem[Pandolfi \& D'Ambrosio(2001)]{PandolfiDAmbrosio2001}
+\textsc{Pandolfi, M. \& D'Ambrosio, D.} 2001
+Numerical instabilities in upwind methods: analysis and cures for the ``carbuncle'' phenomenon.
+\emph{J.\ Comput.\ Phys.} \textbf{166}, 271--301.
+
+\bibitem[Peery \& Imlay(1988)]{PeeryImlay1988}
+\textsc{Peery, K.M. \& Imlay, S.T.} 1988
+Blunt-body flow simulations.
+\emph{AIAA Paper} 88-2904.
+
+\bibitem[Quirk(1994)]{Quirk1994}
+\textsc{Quirk, J.J.} 1994
+A contribution to the great Riemann solver debate.
+\emph{Intl J.\ Numer.\ Meth.\ Fluids} \textbf{18}, 555--574.
+
+\bibitem[Roe(1981)]{Roe1981}
+\textsc{Roe, P.L.} 1981
+Approximate Riemann solvers, parameter vectors, and difference schemes.
+\emph{J.\ Comput.\ Phys.} \textbf{43}, 357--372.
+
+\bibitem[Sanders \emph{et~al.}(1998)Sanders, Morano \& Druguet]{SandersEtAl1998}
+\textsc{Sanders, R., Morano, E. \& Druguet, M.-C.} 1998
+Multidimensional dissipation for upwind schemes: stability and applications to gas dynamics.
+\emph{J.\ Comput.\ Phys.} \textbf{145}, 511--537.
+
+\bibitem[Steger \& Warming(1981)]{StegerWarming1981}
+\textsc{Steger, J.L. \& Warming, R.F.} 1981
+Flux vector splitting of the inviscid gasdynamic equations with application to finite-difference methods.
+\emph{J.\ Comput.\ Phys.} \textbf{40}, 263--293.
+
+\bibitem[Toro(2009)]{Toro2009}
+\textsc{Toro, E.F.} 2009
+\emph{Riemann Solvers and Numerical Methods for Fluid Dynamics}, 3rd edn. Springer.
+
+\bibitem[van Leer(1979)]{VanLeer1979}
+\textsc{van Leer, B.} 1979
+Towards the ultimate conservative difference scheme. V. A second-order sequel to Godunov's method.
+\emph{J.\ Comput.\ Phys.} \textbf{32}, 101--136.
+
+\bibitem[van Leer(1982)]{VanLeer1982}
+\textsc{van Leer, B.} 1982
+Flux-vector splitting for the Euler equations.
+In \emph{Eighth International Conference on Numerical Methods in Fluid Dynamics} (ed.\ E.\ Krause),
+Lecture Notes in Physics, vol.\ 170, pp.\ 507--512. Springer.
+
+\bibitem[Yee \emph{et~al.}(1985)Yee, Warming \& Harten]{YeeEtAl1985}
+\textsc{Yee, H.C., Warming, R.F. \& Harten, A.} 1985
+Implicit total variation diminishing (TVD) schemes for steady-state calculations.
+\emph{J.\ Comput.\ Phys.} \textbf{57}, 327--360.
+
+\end{thebibliography}
+
+\end{document}
